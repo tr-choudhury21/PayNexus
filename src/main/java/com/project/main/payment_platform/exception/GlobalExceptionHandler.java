@@ -8,11 +8,6 @@ import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import com.project.main.payment_platform.exception.InsufficientBalanceException;
-import com.project.main.payment_platform.exception.WalletAlreadyExistsException;
-import com.project.main.payment_platform.exception.WalletNotActiveException;
-import com.project.main.payment_platform.exception.WalletNotFoundException;
-
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -159,5 +154,15 @@ public class GlobalExceptionHandler {
             InvalidPaymentStatusException ex) {
 
         return buildErrorResponse(HttpStatus.CONFLICT, ex.getMessage());
+    }
+
+    @ExceptionHandler(GatewayNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleGatewayNotFound(
+            GatewayNotFoundException ex) {
+
+        return buildErrorResponse(
+                HttpStatus.BAD_REQUEST,
+                ex.getMessage()
+        );
     }
 }

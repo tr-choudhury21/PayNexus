@@ -19,6 +19,7 @@ import com.project.main.payment_platform.user.entity.User;
 import com.project.main.payment_platform.user.entity.UserStatus;
 import com.project.main.payment_platform.user.repository.UserRepository;
 
+import java.time.OffsetDateTime;
 import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -159,7 +160,7 @@ public class PaymentAttemptServiceIntegrationTest {
         assertEquals(payment.getId(), response.getPaymentId());
         assertEquals(1, response.getAttemptNumber());
         assertEquals("MOCK", response.getGatewayName());
-        assertEquals(PaymentAttemptStatus.INITIATED, response.getStatus());
+        assertEquals(PaymentAttemptStatus.SUCCEEDED, response.getStatus());
 
         // Verify attempt persisted
         PaymentAttempt savedAttempt =
@@ -174,7 +175,7 @@ public class PaymentAttemptServiceIntegrationTest {
                 paymentRepository.findById(payment.getId())
                         .orElseThrow();
 
-        assertEquals(PaymentStatus.PROCESSING, updatedPayment.getStatus());
+        assertEquals(PaymentStatus.SUCCEEDED, updatedPayment.getStatus());
     }
 
     @Test
@@ -253,7 +254,7 @@ public class PaymentAttemptServiceIntegrationTest {
 
         // Verify second attempt
         assertEquals(2, response.getAttemptNumber());
-        assertEquals(PaymentAttemptStatus.INITIATED, response.getStatus());
+        assertEquals(PaymentAttemptStatus.SUCCEEDED, response.getStatus());
         assertEquals("MOCK", response.getGatewayName());
 
         // Verify both attempts exist
@@ -269,7 +270,7 @@ public class PaymentAttemptServiceIntegrationTest {
         Payment updatedPayment =
                 paymentRepository.findById(payment.getId()).orElseThrow();
 
-        assertEquals(PaymentStatus.PROCESSING, updatedPayment.getStatus());
+        assertEquals(PaymentStatus.SUCCEEDED, updatedPayment.getStatus());
     }
 
 
@@ -340,7 +341,7 @@ public class PaymentAttemptServiceIntegrationTest {
             assertEquals(1, attempts.size());
             assertEquals(1, attempts.get(0).getAttemptNumber());
             assertEquals(
-                    PaymentAttemptStatus.INITIATED,
+                    PaymentAttemptStatus.SUCCEEDED,
                     attempts.get(0).getStatus()
             );
 
@@ -350,7 +351,7 @@ public class PaymentAttemptServiceIntegrationTest {
                             .orElseThrow();
 
             assertEquals(
-                    PaymentStatus.PROCESSING,
+                    PaymentStatus.SUCCEEDED,
                     updatedPayment.getStatus()
             );
 
@@ -358,6 +359,146 @@ public class PaymentAttemptServiceIntegrationTest {
             executor.shutdownNow();
             SecurityContextHolder.clearContext();
         }
+    }
+
+    @Test
+    void shouldSuccessfullyProcessPaymentAttempt() {
+
+        PaymentAttemptResponse response =
+                paymentAttemptService.createPaymentAttempt(payment.getId());
+
+        // Verify response
+        assertNotNull(response.getId());
+        assertEquals(1, response.getAttemptNumber());
+        assertEquals("MOCK", response.getGatewayName());
+
+        assertEquals(
+                PaymentAttemptStatus.SUCCEEDED,
+                response.getStatus()
+        );
+
+        assertNotNull(response.getGatewayReference());
+        assertNull(response.getErrorCode());
+
+        // Verify attempt in database
+        PaymentAttempt savedAttempt =
+                paymentAttemptRepository.findById(response.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentAttemptStatus.SUCCEEDED,
+                savedAttempt.getStatus()
+        );
+
+        assertNotNull(savedAttempt.getCompletedAt());
+
+        // Verify parent payment
+        Payment updatedPayment =
+                paymentRepository.findById(payment.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentStatus.SUCCEEDED,
+                updatedPayment.getStatus()
+        );
+    }
+
+    @Test
+    void shouldMarkPaymentAsFailedWhenGatewayDeclinesPayment() {
+
+        payment.setAmount(new BigDecimal("15000.00"));
+        paymentRepository.saveAndFlush(payment);
+
+        PaymentAttemptResponse response =
+                paymentAttemptService.createPaymentAttempt(payment.getId());
+
+        assertEquals(
+                PaymentAttemptStatus.FAILED,
+                response.getStatus()
+        );
+
+        assertEquals(
+                "MOCK_PAYMENT_DECLINED",
+                response.getErrorCode()
+        );
+
+        assertNotNull(response.getGatewayReference());
+        assertNotNull(response.getCompletedAt());
+
+        Payment updatedPayment =
+                paymentRepository.findById(payment.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentStatus.FAILED,
+                updatedPayment.getStatus()
+        );
+    }
+
+
+    @Test
+    void shouldSuccessfullyRetryFailedPayment() {
+
+        // Arrange: mark the existing payment as failed
+        payment.setStatus(PaymentStatus.FAILED);
+        paymentRepository.saveAndFlush(payment);
+
+        // Create the first failed attempt manually
+        PaymentAttempt firstAttempt = new PaymentAttempt();
+        firstAttempt.setPayment(payment);
+        firstAttempt.setAttemptNumber(1);
+        firstAttempt.setGatewayName("MOCK");
+        firstAttempt.setGatewayReference("MOCK-FAILED-001");
+        firstAttempt.setStatus(PaymentAttemptStatus.FAILED);
+        firstAttempt.setErrorCode("MOCK_PAYMENT_DECLINED");
+        firstAttempt.setErrorMessage("Payment declined by mock gateway");
+
+        // Explicitly maintain timestamp ordering
+        OffsetDateTime startedAt = OffsetDateTime.now();
+        firstAttempt.setStartedAt(startedAt);
+        firstAttempt.setCompletedAt(startedAt.plusSeconds(1));
+
+        paymentAttemptRepository.saveAndFlush(firstAttempt);
+
+        // Act: retry the payment
+        PaymentAttemptResponse secondAttempt =
+                paymentAttemptService.createPaymentAttempt(payment.getId());
+
+        // Assert: second attempt succeeds
+        assertEquals(
+                PaymentAttemptStatus.SUCCEEDED,
+                secondAttempt.getStatus()
+        );
+
+        assertEquals(1, firstAttempt.getAttemptNumber());
+        assertEquals(2, secondAttempt.getAttemptNumber());
+
+        // Verify both attempts are preserved
+        List<PaymentAttempt> attempts =
+                paymentAttemptRepository
+                        .findAllByPayment_IdOrderByAttemptNumberAsc(payment.getId());
+
+        assertEquals(2, attempts.size());
+
+        assertEquals(
+                PaymentAttemptStatus.FAILED,
+                attempts.get(0).getStatus()
+        );
+
+        assertEquals(
+                PaymentAttemptStatus.SUCCEEDED,
+                attempts.get(1).getStatus()
+        );
+
+        // Verify final payment status
+        Payment updatedPayment =
+                paymentRepository.findById(payment.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentStatus.SUCCEEDED,
+                updatedPayment.getStatus()
+        );
     }
 
 }
