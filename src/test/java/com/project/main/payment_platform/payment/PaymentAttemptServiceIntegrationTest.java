@@ -1,9 +1,12 @@
 package com.project.main.payment_platform.payment;
 
 
+import com.project.main.payment_platform.exception.GatewayException;
 import com.project.main.payment_platform.exception.InvalidPaymentStatusException;
 import com.project.main.payment_platform.exception.PaymentNotFoundException;
 import com.project.main.payment_platform.exception.PaymentOwnershipException;
+import com.project.main.payment_platform.gateway.client.MockPaymentGateway;
+import com.project.main.payment_platform.gateway.dto.GatewayRequest;
 import com.project.main.payment_platform.payment.dto.PaymentAttemptResponse;
 import com.project.main.payment_platform.payment.entity.Payment;
 import com.project.main.payment_platform.payment.entity.PaymentAttempt;
@@ -33,9 +36,13 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -76,6 +83,9 @@ public class PaymentAttemptServiceIntegrationTest {
 
     @Autowired
     private UserRepository userRepository;
+
+    @MockitoSpyBean
+    private MockPaymentGateway mockPaymentGateway;
 
     private User customer;
     private User merchant;
@@ -497,6 +507,58 @@ public class PaymentAttemptServiceIntegrationTest {
 
         assertEquals(
                 PaymentStatus.SUCCEEDED,
+                updatedPayment.getStatus()
+        );
+    }
+
+    @Test
+    void shouldMarkAttemptAsTimeoutWhenGatewayCommunicationFails() {
+
+        // Arrange
+        when(mockPaymentGateway.supports(any(PaymentMethod.class)))
+                .thenReturn(true);
+
+        when(mockPaymentGateway.getGatewayName())
+                .thenReturn("MOCK");
+
+        doThrow(new GatewayException("Gateway communication failed"))
+                .when(mockPaymentGateway)
+                .processPayment(any(GatewayRequest.class));
+
+        // Act
+        PaymentAttemptResponse response =
+                paymentAttemptService.createPaymentAttempt(payment.getId());
+
+        // Assert: attempt response
+        assertEquals(
+                PaymentAttemptStatus.TIMEOUT,
+                response.getStatus()
+        );
+
+        assertEquals(
+                "GATEWAY_COMMUNICATION_ERROR",
+                response.getErrorCode()
+        );
+
+        // Verify persisted attempt
+        PaymentAttempt savedAttempt =
+                paymentAttemptRepository.findById(response.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentAttemptStatus.TIMEOUT,
+                savedAttempt.getStatus()
+        );
+
+        assertNotNull(savedAttempt.getCompletedAt());
+
+        // Verify parent payment remains PROCESSING
+        Payment updatedPayment =
+                paymentRepository.findById(payment.getId())
+                        .orElseThrow();
+
+        assertEquals(
+                PaymentStatus.PROCESSING,
                 updatedPayment.getStatus()
         );
     }

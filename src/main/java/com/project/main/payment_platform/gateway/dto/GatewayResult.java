@@ -1,13 +1,13 @@
 package com.project.main.payment_platform.gateway.dto;
 
 import com.project.main.payment_platform.gateway.enums.GatewayResultStatus;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Getter;
+import lombok.*;
 
 @Builder
 @Getter
+@Data
 @AllArgsConstructor
+@NoArgsConstructor
 public class GatewayResult {
     private GatewayResultStatus status;
 
