@@ -23,4 +23,18 @@ public class GatewayResolver {
                         new GatewayNotFoundException(paymentMethod)
                 );
     }
+
+    public PaymentGateway resolveByName(String gatewayName) {
+
+        return paymentGateways.stream()
+                .filter(gateway ->
+                        gateway.getGatewayName().equalsIgnoreCase(gatewayName)
+                )
+                .findFirst()
+                .orElseThrow(() ->
+                        new IllegalStateException(
+                                "No payment gateway found with name: " + gatewayName
+                        )
+                );
+    }
 }
